@@ -1,0 +1,8 @@
+.env
+data/session/
+data/templates/output/
+bot.log
+__pycache__/
+*.py[cod]
+.venv/
+venv/
