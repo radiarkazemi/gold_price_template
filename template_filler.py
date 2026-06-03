@@ -35,6 +35,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 from core.config import TEMPLATE_EMPTY_PATH, FONTS_DIR, OUTPUT_DIR
 
+# Font cache — loaded once, reused every call
+_FONT_CACHE: dict[int, ImageFont.FreeTypeFont] = {}
+
 logger = logging.getLogger(__name__)
 
 # ── Box geometry ──────────────────────────────────────────────────────────────
@@ -55,19 +58,19 @@ logger = logging.getLogger(__name__)
 #
 PRICE_ROWS = [
     # ( center_x, center_y, font_size )
-    (700,       754,       50),  # Row 1 — طلای ۱۸ عیار
-    (702,       947,       50),  # Row 2 — ربع سکه
-    (700,      1140,       50),  # Row 3 — نیم سکه
-    (700,      1330,       50),  # Row 4 — سکه تمام امامی
+    (685,       759,       52),  # Row 1 — طلای ۱۸ عیار
+    (690,       952,       52),  # Row 2 — ربع سکه
+    (690,      1145,       52),  # Row 3 — نیم سکه
+    (690,      1335,       50),  # Row 4 — سکه تمام امامی
 ]
 # ═══════════════════════════════════════════════════════
 
 ROW_KEYS = ["gold_18k", "coin_quarter", "coin_half", "coin_today"]
 
 # ── Style ─────────────────────────────────────────────────────────────────────
-TEXT_COLOR = (227, 193, 111)   # #E3C16F luxury gold
+TEXT_COLOR = (217, 151, 47)   # #E3C16F luxury gold
 SHADOW_COLOR = (0, 0, 0, 128)   # semi-transparent black shadow
-FONT_SIZE = 68
+FONT_SIZE    = 68
 FONT_SIZE_SM = 56                # auto-shrink for long numbers
 MAX_WIDTH_RATIO = 0.85           # use at most 85% of box width
 
@@ -77,7 +80,7 @@ _TO_PERSIAN = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
 # ── Font URLs (direct TTF download links) ─────────────────────────────────────
 FONT_URLS = {
     "Cinzel-Bold.ttf": (
-        "https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/"
+        "https://github.com/google/fonts/raw/refs/heads/main/ofl/cinzel/"
         "static/Cinzel-Bold.ttf"
     ),
     "Vazirmatn-ExtraBold.ttf": (
@@ -112,7 +115,7 @@ def fill_template(prices: dict) -> Optional[Path]:
 
     # Create a separate layer for text (so we can apply shadow)
     text_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(text_layer)
+    draw       = ImageDraw.Draw(text_layer)
 
     for row_key, (cx, cy, font_size) in zip(ROW_KEYS, PRICE_ROWS):
         value = _get_value(prices, row_key)
@@ -121,7 +124,7 @@ def fill_template(prices: dict) -> Optional[Path]:
             continue
 
         formatted = _fmt_english(value)
-        font = _load_font(font_size)
+        font      = _load_font(font_size)
 
         # Shadow (offset 2px)
         draw.text((cx + 2, cy + 2), formatted,
@@ -134,14 +137,14 @@ def fill_template(prices: dict) -> Optional[Path]:
 
     # Slight blur on shadow layer for soft glow, then composite
     blurred = text_layer.filter(ImageFilter.GaussianBlur(radius=1))
-    img = Image.alpha_composite(img, blurred)
-    img = Image.alpha_composite(img, text_layer)
+    img     = Image.alpha_composite(img, blurred)
+    img     = Image.alpha_composite(img, text_layer)
 
     # Save as RGB
     output = Image.new("RGB", img.size, (0, 0, 0))
     output.paste(img, mask=img.split()[3])
 
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = OUTPUT_DIR / f"gold_price_{ts}.png"
     output.save(str(path), quality=95)
     logger.info(f"✅ Template saved → {path}")
@@ -170,43 +173,46 @@ def _fmt_english(value: str) -> str:
 
 
 def _load_font(size: int) -> ImageFont.FreeTypeFont:
-    """Load Cinzel Bold, falling back through Vazirmatn → Roboto → system → default."""
+    """Load best available font. Cached after first load."""
+    if size in _FONT_CACHE:
+        return _FONT_CACHE[size]
+
     FONTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    priority = [
-        "Cinzel-Bold.ttf",
-        "Vazirmatn-ExtraBold.ttf",
-        "Roboto-Bold.ttf",
-    ]
+    priority = ["Vazirmatn-ExtraBold.ttf", "Roboto-Bold.ttf"]
 
-    # Auto-download missing fonts
+    # Download missing fonts once
     for name in priority:
         path = FONTS_DIR / name
         if not path.exists():
             _download_font(path, name)
 
-    # Try each in order
+    # Try each candidate
     for name in priority:
         path = FONTS_DIR / name
         if path.exists():
             try:
                 font = ImageFont.truetype(str(path), size)
-                # Quick sanity check — verify it actually loaded
-                font.getbbox("1")
-                logger.debug(f"Font loaded: {name} @ {size}px")
+                font.getbbox("1")   # sanity check
+                logger.info(f"Font loaded: {name} @ {size}px")
+                _FONT_CACHE[size] = font
                 return font
             except Exception as exc:
                 logger.warning(f"Font {name} failed: {exc}")
 
-    # System font fallbacks (Windows)
+    # Windows system fonts
     for sys_font in ["arialbd.ttf", "arial.ttf", "verdana.ttf", "tahoma.ttf"]:
         try:
-            return ImageFont.truetype(sys_font, size)
+            font = ImageFont.truetype(sys_font, size)
+            _FONT_CACHE[size] = font
+            return font
         except Exception:
             continue
 
-    logger.warning("⚠️  Using PIL default font — numbers will look plain")
-    return ImageFont.load_default()
+    logger.warning("⚠️  Using PIL default font")
+    font = ImageFont.load_default()
+    _FONT_CACHE[size] = font
+    return font
 
 
 def _download_font(path: Path, name: str) -> None:
@@ -219,8 +225,7 @@ def _download_font(path: Path, name: str) -> None:
         r.raise_for_status()
         # Verify it's actually a TTF (starts with correct magic bytes)
         if len(r.content) < 1000:
-            logger.warning(
-                f"Font {name}: download too small ({len(r.content)}B) — likely a redirect page")
+            logger.warning(f"Font {name}: download too small ({len(r.content)}B) — likely a redirect page")
             return
         path.write_bytes(r.content)
         logger.info(f"Font saved → {path} ({len(r.content)//1024}KB)")

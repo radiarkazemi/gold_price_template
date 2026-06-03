@@ -13,7 +13,7 @@ DATA_DIR = BASE_DIR / "data"
 SESSION_DIR = DATA_DIR / "session"
 
 TEMPLATE_EMPTY_PATH = DATA_DIR / "templates" / \
-    "backgrounds" / "template_empty.png"
+    "backgrounds" / "template_empty_2.png"
 FONTS_DIR = DATA_DIR / "templates" / "fonts"
 OUTPUT_DIR = DATA_DIR / "templates" / "output"
 SESSION_FILE = SESSION_DIR / "telegram_session"
