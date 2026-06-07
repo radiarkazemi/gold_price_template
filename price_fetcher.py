@@ -256,3 +256,116 @@ def _fmt(val: str) -> str:
         return f"{int(val.replace(',','')):,}"
     except Exception:
         return val
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Currency fetcher — انس, دلار, یورو, درهم
+# ═════════════════════════════════════════════════════════════════════════════
+
+async def fetch_currency_prices() -> dict[str, str]:
+    """
+    Fetch currency prices for the currency template.
+
+    ounce  → @abshdhbot  (انس‌طلای‌جهانی)
+    dirham → @abshdhbot  (درهم‌دبی)
+    dollar → @navasanchannel (دلار آمریکا فروش)
+    euro   → @navasanchannel (یورو فروش)
+
+    Returns {"ounce": "4327.76", "dollar": "175300",
+             "euro": "202000",   "dirham": "47470"}
+    """
+    if not TELEGRAM_API_ID or not TELEGRAM_API_HASH:
+        logger.error("❌ Telegram credentials not set in .env")
+        return {}
+
+    proxy = None
+    if PROXY_URL:
+        import socks, re as _re
+        m = _re.match(r'socks5://([^:]+):(\d+)', PROXY_URL)
+        if m:
+            proxy = (socks.SOCKS5, m.group(1), int(m.group(2)))
+
+    client = TelegramClient(str(SESSION_FILE), TELEGRAM_API_ID, TELEGRAM_API_HASH,
+                            proxy=proxy)
+
+    try:
+        await client.connect()
+        if not await client.is_user_authorized():
+            logger.error("❌ Session not authorised. Run: python authenticate.py")
+            await client.disconnect()
+            return {}
+
+        prices: dict[str, str] = {}
+
+        # ── ounce + dirham from @abshdhbot ────────────────────────────────────
+        logger.info(f"📡 currency: ounce+dirham from @{SOURCE_BOT}...")
+        await client.send_message(SOURCE_BOT, "مشاهده تمامی نرخ ها")
+        await asyncio.sleep(7)
+
+        messages = await client.get_messages(SOURCE_BOT, limit=1)
+        if messages and messages[0].message:
+            for line in messages[0].message.splitlines():
+                if ":" not in line:
+                    continue
+                raw_key, _, raw_val = line.partition(":")
+                norm_key = _norm(raw_key)
+
+                if _norm("انسطلایجهانی") in norm_key or _norm("انس") in norm_key:
+                    num = re.search(r"[\d,]+\.?\d*", raw_val)
+                    if num:
+                        prices["ounce"] = num.group().replace(",", "")
+                        logger.info(f"  ✅ ounce: {prices['ounce']}")
+
+                elif _norm("درهمدبی") in norm_key or _norm("درهم") in norm_key:
+                    num = re.search(r"[\d,]+", raw_val)
+                    if num:
+                        prices["dirham"] = num.group().replace(",", "")
+                        logger.info(f"  ✅ dirham: {prices['dirham']}")
+
+        # ── dollar + euro from @navasanchannel ────────────────────────────────
+        logger.info(f"📡 currency: dollar+euro from @{NAVASAN_CHANNEL}...")
+        nav_messages = await client.get_messages(NAVASAN_CHANNEL, limit=SCAN_LIMIT)
+
+        for msg in nav_messages:
+            if not msg.message:
+                continue
+            text = msg.message
+            if "دلار" not in text and "یورو" not in text:
+                continue
+
+            for line in text.splitlines():
+                line = line.strip()
+                if ":" not in line:
+                    continue
+                raw_key, _, raw_val = line.partition(":")
+                norm_key = _norm(raw_key)
+
+                # Dollar sell rate
+                if (_norm("دلارآمریکافروش") in norm_key or
+                        (_norm("دلارآمریکا") in norm_key and _norm("فروش") in norm_key)):
+                    num = re.search(r"[\d,]+", raw_val)
+                    if num and "dollar" not in prices:
+                        prices["dollar"] = num.group().replace(",", "")
+                        logger.info(f"  ✅ dollar: {prices['dollar']}")
+
+                # Euro sell rate
+                elif (_norm("یوروفروش") in norm_key or
+                      (_norm("یورو") in norm_key and _norm("فروش") in norm_key)):
+                    num = re.search(r"[\d,]+", raw_val)
+                    if num and "euro" not in prices:
+                        prices["euro"] = num.group().replace(",", "")
+                        logger.info(f"  ✅ euro: {prices['euro']}")
+
+            if "dollar" in prices and "euro" in prices:
+                break
+
+        await client.disconnect()
+        return prices
+
+    except Exception as exc:
+        logger.error(f"❌ fetch_currency_prices failed: {exc}")
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return {}
